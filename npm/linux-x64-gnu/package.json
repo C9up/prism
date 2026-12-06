@@ -1,6 +1,6 @@
 {
   "name": "@c9up/prism-linux-x64-gnu",
-  "version": "0.1.8",
+  "version": "0.1.9",
   "description": "The linux-x64-gnu native engine of @c9up/prism, installed by it as an optional dependency.",
   "os": [
     "linux"
