@@ -249,16 +249,23 @@ describe("guards", () => {
 		// 1683 bytes declaring 16000x16000. `inspect` is synchronous: it used
 		// to decode the frame to learn its size — a gigabyte and a third of
 		// a second with the event loop stopped, before the ceiling said no.
+		//
+		// The budget is CPU time, not wall-clock time: a loaded machine can
+		// keep this process off the CPU for longer than the whole header read
+		// takes, and a wall-clock bound of 20 ms failed the suite that way
+		// with the right error. CPU time counts what the call itself did, on
+		// every thread of the process, so a decode moved to a helper thread
+		// would still be over the budget.
 		const bomb = readFileSync(
 			join(here, "../fixtures/declares-16000x16000.avif"),
 		);
 		const avif = new Prism({ limits: { allowedFormats: ["avif"] } });
 		const rss = process.memoryUsage().rss;
-		const started = performance.now();
+		const cpu = process.cpuUsage();
 		const error = catchError(() => avif.inspect(bomb));
-		const elapsed = performance.now() - started;
+		const spent = process.cpuUsage(cpu);
 		expect(error?.code).toBe("E_PRISM_TOO_MANY_PIXELS");
-		expect(elapsed).toBeLessThan(20);
+		expect((spent.user + spent.system) / 1000).toBeLessThan(50);
 		expect(process.memoryUsage().rss - rss).toBeLessThan(64 * 1024 * 1024);
 		await expect(avif.edit(bomb).toFormat("png")).rejects.toMatchObject({
 			code: "E_PRISM_TOO_MANY_PIXELS",
