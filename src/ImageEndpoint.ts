@@ -182,7 +182,9 @@ function resolveConfig(
 			config.maxCacheBytes ?? 1024 * 1024 * 1024,
 			0,
 		),
-		maxAge: config.maxAge ?? 31_536_000,
+		// An hour, not a year: the URL names a file, not a version of it, so
+		// a copy must go stale for a replaced file to be seen.
+		maxAge: config.maxAge ?? 3600,
 		cacheControl: cacheScope(config.cacheControl),
 		maxBytes: images.config().limits?.maxBytes ?? DEFAULT_MAX_BYTES,
 		// Below libuv's default pool of four, so a burst of renders leaves
@@ -1221,10 +1223,11 @@ export function registerImageRoute(
 				}
 			}
 
-			// `immutable` because the key covers the source's mtime: an edited
-			// file produces a different key, so nothing a browser holds can
-			// ever be stale.
-			const scope = cacheControl(`max-age=${settings.maxAge}, immutable`);
+			// Not `immutable`: the URL carries no version, and an edited file
+			// serves new bytes on the same URL. The tag covers the source's
+			// size and mtime, so a stale copy is revalidated with one header
+			// comparison and replaced only when the file changed.
+			const scope = cacheControl(`max-age=${settings.maxAge}`);
 			if (scope !== undefined) ctx.response.header("cache-control", scope);
 			ctx.response
 				.type(`image/${target}`)

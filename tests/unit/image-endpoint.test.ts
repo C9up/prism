@@ -962,7 +962,7 @@ describe("caching", () => {
 		const first = await request({ src: "photo.png", w: "400", f: "webp" });
 		const etag = first.headers.etag ?? "";
 		expect(etag).toMatch(/^"[0-9a-f]{32}"$/);
-		expect(first.headers["cache-control"]).toContain("immutable");
+		expect(first.headers["cache-control"]).not.toContain("immutable");
 
 		const second = await request(
 			{ src: "photo.png", w: "400", f: "webp" },
@@ -973,8 +973,7 @@ describe("caching", () => {
 	});
 
 	it("changes the tag when the file behind the URL changes", async () => {
-		// The URL carries no version, so nothing else could invalidate a year
-		// of `immutable`.
+		// The URL carries no version: the tag is what a revalidation compares.
 		const { dir } = await root();
 		const request = mount({ roots: [dir], widths: [400] });
 		const before = await request({ src: "photo.png", w: "400", f: "webp" });
@@ -985,6 +984,27 @@ describe("caching", () => {
 
 		const after = await request({ src: "photo.png", w: "400", f: "webp" });
 		expect(after.headers.etag).not.toBe(before.headers.etag);
+	});
+
+	it("lets a browser see a replaced file once its copy goes stale (bug 026)", async () => {
+		// The same URL serves new bytes after the file changes, so its answer
+		// is not `immutable`, and stays fresh for an hour rather than a year.
+		const { dir } = await root();
+		const request = mount({ roots: [dir], widths: [400] });
+		const before = await request({ src: "photo.png", w: "400", f: "webp" });
+		expect(before.headers["cache-control"]).toBe("public, max-age=3600");
+
+		await writeFile(join(dir, "photo.png"), detailedPng(800, 600));
+		const later = new Date(Date.now() + 5_000);
+		await utimes(join(dir, "photo.png"), later, later);
+
+		const revalidated = await request(
+			{ src: "photo.png", w: "400", f: "webp" },
+			{ "if-none-match": before.headers.etag ?? "" },
+		);
+		expect(revalidated.status).toBe(200);
+		expect(revalidated.headers.etag).not.toBe(before.headers.etag);
+		expect(revalidated.headers["cache-control"]).toBe("public, max-age=3600");
 	});
 
 	it("serves a cached variant after the source is gone", async () => {
@@ -1124,15 +1144,13 @@ describe("who may store an answer", () => {
 		const { dir } = await root();
 		const request = mount({ roots: [dir], widths: [256] });
 		const first = await request({ src: "photo.png", w: "256" });
-		expect(first.headers["cache-control"]).toBe(
-			"public, max-age=31536000, immutable",
-		);
+		expect(first.headers["cache-control"]).toBe("public, max-age=3600");
 		const again = await request(
 			{ src: "photo.png", w: "256" },
 			{ "if-none-match": first.headers.etag ?? "" },
 		);
 		expect(again.status).toBe(304);
-		expect(again.headers["cache-control"]).toBe("public, max-age=31536000");
+		expect(again.headers["cache-control"]).toBe("public, max-age=3600");
 	});
 
 	it("answers private, 200 and 304 alike, for a route behind authentication", async () => {
@@ -1145,9 +1163,7 @@ describe("who may store an answer", () => {
 		});
 		const first = await request({ src: "photo.png", w: "256" });
 		expect(first.status).toBe(200);
-		expect(first.headers["cache-control"]).toBe(
-			"private, max-age=600, immutable",
-		);
+		expect(first.headers["cache-control"]).toBe("private, max-age=600");
 		const again = await request(
 			{ src: "photo.png", w: "256" },
 			{ "if-none-match": first.headers.etag ?? "" },

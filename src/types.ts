@@ -316,7 +316,14 @@ export interface ImageServingConfig {
 	 * asking for them again.
 	 */
 	maxCacheBytes?: number;
-	/** `max-age`, in seconds. Defaults to a year. */
+	/**
+	 * `max-age`, in seconds. Defaults to an hour.
+	 *
+	 * The URL names a file, not a version of it: a file replaced on disk is
+	 * served on the same URL, and a browser sees it once its copy is older
+	 * than this. A stale copy is revalidated against the `ETag`, which costs
+	 * no render when the file has not changed.
+	 */
 	maxAge?: number;
 	/**
 	 * Who may store an answer. Defaults to `"public"`, for images anyone may
