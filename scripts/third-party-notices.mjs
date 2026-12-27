@@ -63,6 +63,21 @@ const BUNDLED = [
     file: 'vendor/COPYING',
   },
   {
+    name: 'libjpeg-turbo 3.1.0, TurboJPEG API',
+    crate: 'turbojpeg-sys',
+    license: 'BSD-3-Clause',
+    origin: 'The crate compiles the libjpeg-turbo source it vendors.',
+    file: 'libjpeg-turbo/LICENSE.md',
+  },
+  {
+    name: 'libjpeg-turbo 3.1.0, libjpeg API',
+    crate: 'turbojpeg-sys',
+    license: 'IJG',
+    origin: 'This software is based in part on the work of the Independent JPEG Group.',
+    file: 'libjpeg-turbo/README.ijg',
+    excerpt: { from: 'LEGAL ISSUES\n============', to: 'assumed by the product vendor.' },
+  },
+  {
     name: 'dav1d 1.5.5',
     crate: 'dav1d-sys',
     license: 'BSD-2-Clause',

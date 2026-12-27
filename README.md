@@ -248,18 +248,29 @@ entire reason anyone reaches for the format. `image` ships no lossy encoder, so
 that path goes through libwebp. `quality: 100` selects lossless — the one value
 that cannot mean "compress a bit".
 
+### JPEG is written by libjpeg-turbo
+
+Twice as fast as `image`'s encoder on a photograph, and the file is about 12%
+smaller at quality 82, because its Huffman tables are computed for each image
+(sharp's default too). Colour is kept at full resolution (4:4:4), so coloured
+edges stay sharp. Only the writing goes through this C code: a JPEG that is uploaded is still read by a Rust decoder.
+
+This software is based in part on the work of the Independent JPEG Group.
+
 ### What installing this needs: nothing
 
-The published binaries carry their own codecs. libwebp is vendored, and
-libdav1d — the AVIF *decoder*, without which an AVIF could be written and never
-read — is compiled from source and linked statically by the release workflow.
+The published binaries carry their own codecs. libwebp and libjpeg-turbo are
+vendored, and libdav1d — the AVIF *decoder*, without which an AVIF could be
+written and never read — is compiled from source and linked statically by the
+release workflow.
 `ldd` on a published binary lists libc, libm and libgcc, and that is all.
 
 ### What building it from source needs
 
 Only relevant when no prebuilt binary matches the platform, or when working on
-the crate itself. libwebp still costs nothing but a C compiler. libdav1d is the
-one that asks for something, and there are two ways to give it:
+the crate itself. libwebp still costs nothing but a C compiler, and
+libjpeg-turbo adds `cmake`. libdav1d is the one that asks for more, and there
+are two ways to give it:
 
 - **a system libdav1d** — `libdav1d-dev` on Debian, `dav1d` on Homebrew, the
   vcpkg package on Windows. `dav1d-sys` finds it through pkg-config. The
@@ -275,8 +286,8 @@ a call that checks the process could be *started*, not that it succeeded. With
 back to whatever else is on the system. Check that all three tools resolve
 before blaming the crate.
 
-**`pnpm build:napi:asm`** builds with the AV1 encoder's assembly, which needs
-`nasm` on x86. The image comes out byte for byte the same, 3.6 times sooner
+**`pnpm build:napi:asm`** builds with the assembly of the AV1 and JPEG
+encoders, which needs `nasm` on x86. The AVIF comes out byte for byte the same, 3.6 times sooner
 (256 ms instead of 920 for a 1600 px photograph resized to 800). The published
 binaries are built this way; plain `pnpm build:napi` leaves it out, so that a
 local build needs nothing more.

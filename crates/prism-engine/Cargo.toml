@@ -6,10 +6,11 @@ license = "MIT"
 description = "Image processing engine in Rust for Prism"
 
 [features]
-# The AV1 encoder's assembly: the same bytes, several times faster. Off by
-# default because on x86 it needs `nasm` to build; the released binaries are
-# built with it (`pnpm build:napi:asm`).
-asm = ["image/nasm"]
+# The assembly of the AV1 and JPEG encoders: the same bytes, several times
+# faster. Off by default because on x86 it needs `nasm` to build; the released
+# binaries are built with it (`pnpm build:napi:asm`). `require-simd` makes a
+# build without `nasm` fail instead of quietly shipping the slow encoder.
+asm = ["image/nasm", "turbojpeg-sys/require-simd"]
 
 [dependencies]
 # Decode and encode. Pinned to the version already resolved elsewhere in the
@@ -49,6 +50,12 @@ fast_image_resize = { version = "6.2.0", features = ["image"] }
 # Lossy WebP. `image`'s own encoder is lossless-only, and lossless WebP is
 # several times the size — which defeats the reason anyone reaches for WebP.
 webp = "0.3"
+
+# Writing JPEG: `image`'s encoder is slower and its files are larger. Encoding only,
+# so this C code never parses an upload; decoding stays in Rust. The second
+# line builds libjpeg-turbo from the crate's own sources, with cmake.
+turbojpeg = { version = "1.6", default-features = false }
+turbojpeg-sys = { version = "1.2", default-features = false, features = ["cmake"] }
 
 kamadak-exif = "0.6"
 # Rasterising a caller-supplied font for the text watermark. Glyph outlines

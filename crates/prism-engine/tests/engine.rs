@@ -1255,3 +1255,39 @@ fn avif_effort_changes_the_encoding() {
     let meta = inspect(&fastest, avif).expect("a valid AVIF");
     assert_eq!((meta.width, meta.height), (96, 96));
 }
+
+/// The component sampling factors a JPEG's baseline frame header declares.
+fn jpeg_sampling(bytes: &[u8]) -> Vec<u8> {
+    let at = bytes
+        .windows(2)
+        .position(|marker| marker == [0xff, 0xc0])
+        .expect("a baseline frame header");
+    let components = usize::from(bytes[at + 9]);
+    (0..components)
+        .map(|index| bytes[at + 11 + index * 3])
+        .collect()
+}
+
+#[test]
+fn a_jpeg_keeps_its_colour_at_full_resolution() {
+    // One-pixel red and blue columns: halving the colour would average them.
+    let stripes = image::RgbImage::from_fn(33, 17, |x, _| {
+        image::Rgb(if x % 2 == 0 { [255, 0, 0] } else { [0, 0, 255] })
+    });
+    let source = image::DynamicImage::ImageRgb8(stripes);
+    let jpeg = prism_engine::encode::encode(&source, ImageFormat::Jpeg, 95, 8).unwrap();
+    assert_eq!(jpeg_sampling(&jpeg), [0x11, 0x11, 0x11]);
+
+    let back = image::load_from_memory(&jpeg).unwrap().to_rgb8();
+    assert_eq!(back.dimensions(), (33, 17));
+    for (x, _, pixel) in back.enumerate_pixels() {
+        let (strong, weak) = if x % 2 == 0 { (0, 2) } else { (2, 0) };
+        assert!(pixel[strong] > 200 && pixel[weak] < 60, "{x}: {pixel:?}");
+    }
+}
+
+#[test]
+fn a_jpeg_too_wide_for_the_format_is_an_error() {
+    let source = image::DynamicImage::new_rgb8(70_000, 1);
+    assert!(prism_engine::encode::encode(&source, ImageFormat::Jpeg, 80, 8).is_err());
+}
