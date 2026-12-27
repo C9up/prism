@@ -1291,3 +1291,149 @@ fn a_jpeg_too_wide_for_the_format_is_an_error() {
     let source = image::DynamicImage::new_rgb8(70_000, 1);
     assert!(prism_engine::encode::encode(&source, ImageFormat::Jpeg, 80, 8).is_err());
 }
+
+/// A photo-like gradient, `width` x `height`, as a JPEG.
+fn jpeg_photo(width: u32, height: u32, grey: bool) -> Vec<u8> {
+    let photo = image::RgbImage::from_fn(width, height, |x, y| {
+        let wave = ((f64::from(x) / 37.0).sin() * (f64::from(y) / 23.0).cos() * 60.0) as i32;
+        let red = 40 + (x * 160 / width) as i32 + wave;
+        let green = 40 + (y * 160 / height) as i32 + wave;
+        image::Rgb([red.clamp(0, 255) as u8, green.clamp(0, 255) as u8, 90])
+    });
+    let mut photo = image::DynamicImage::ImageRgb8(photo);
+    if grey {
+        photo = image::DynamicImage::ImageLuma8(photo.to_luma8());
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    photo.write_to(&mut bytes, ImageFormat::Jpeg).unwrap();
+    bytes.into_inner()
+}
+
+/// `jpeg` with an EXIF block that says `orientation`.
+fn with_orientation(jpeg: &[u8], orientation: u8) -> Vec<u8> {
+    let mut exif = b"\xFF\xE1\x00\x22Exif\0\0MM\0\x2A\0\0\0\x08\0\x01".to_vec();
+    exif.extend([
+        0x01,
+        0x12,
+        0,
+        3,
+        0,
+        0,
+        0,
+        1,
+        0,
+        orientation,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ]);
+    [&jpeg[..2], &exif, &jpeg[2..]].concat()
+}
+
+/// A JPEG about to be shrunk is decoded at a fraction of its size. A resize
+/// that comes second is not, so a no-op first gives the ordinary path.
+#[test]
+fn a_reduced_jpeg_decode_gives_the_image_the_full_one_does() {
+    let shrink = |width, height, fit| Operation::Resize { width, height, fit };
+    let steps = [
+        shrink(Some(100), None, Fit::Inside),
+        shrink(None, Some(90), Fit::Contain),
+        shrink(Some(120), Some(60), Fit::Fill),
+        shrink(Some(97), Some(101), Fit::Cover),
+        Operation::Thumbnail {
+            width: Some(110),
+            height: Some(110),
+            exact: false,
+        },
+    ];
+    for grey in [false, true] {
+        // Sides that are not whole blocks at any scale.
+        let photo = jpeg_photo(1003, 757, grey);
+        for orientation in 1..=8 {
+            let photo = with_orientation(&photo, orientation);
+            for step in &steps {
+                let run = |operations: &[Operation]| {
+                    let bytes = process(
+                        &photo,
+                        operations,
+                        &output(ImageFormat::Png),
+                        Limits::default(),
+                        true,
+                    )
+                    .unwrap();
+                    image::load_from_memory(&bytes).unwrap()
+                };
+                let reduced = run(std::slice::from_ref(step));
+                let full = run(&[Operation::Rotate(0), step.clone()]);
+                let case = format!("grey {grey}, orientation {orientation}, {step:?}");
+                assert_eq!(reduced.color(), full.color(), "{case}");
+                let (reduced, full) = (reduced.to_rgb8(), full.to_rgb8());
+                assert_eq!(reduced.dimensions(), full.dimensions(), "{case}");
+                let total: u64 = reduced
+                    .iter()
+                    .zip(full.iter())
+                    .map(|(a, b)| u64::from(a.abs_diff(*b)))
+                    .sum();
+                let mean = total as f64 / full.len() as f64;
+                assert!(mean < 1.5, "{case}: samples differ by {mean} on average");
+            }
+        }
+    }
+}
+
+/// The reduced decoder refuses what the ordinary one tolerates.
+#[test]
+fn a_truncated_jpeg_is_shrunk_as_it_was_before() {
+    let photo = jpeg_photo(1003, 757, false);
+    let half = &photo[..photo.len() / 2];
+    let step = Operation::Resize {
+        width: Some(100),
+        height: None,
+        fit: Fit::Inside,
+    };
+    let run = |operations: &[Operation]| {
+        process(
+            half,
+            operations,
+            &output(ImageFormat::Png),
+            Limits::default(),
+            true,
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        run(std::slice::from_ref(&step)),
+        run(&[Operation::Rotate(0), step])
+    );
+}
+
+/// Straight RGB samples under a JFIF header: the reduced decoder would read
+/// them as YCbCr.
+#[test]
+fn an_adobe_jpeg_without_a_colour_transform_keeps_its_colours() {
+    let photo = jpeg_photo(1003, 757, false);
+    let adobe = b"\xFF\xEE\x00\x0EAdobe\0\x64\0\0\0\0\0";
+    let photo = [&photo[..2], adobe, &photo[2..]].concat();
+    let step = Operation::Resize {
+        width: Some(100),
+        height: None,
+        fit: Fit::Inside,
+    };
+    let run = |operations: &[Operation]| {
+        process(
+            &photo,
+            operations,
+            &output(ImageFormat::Png),
+            Limits::default(),
+            true,
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        run(std::slice::from_ref(&step)),
+        run(&[Operation::Rotate(0), step])
+    );
+}

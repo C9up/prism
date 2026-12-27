@@ -61,11 +61,10 @@ pub fn apply_orientation(image: DynamicImage, orientation: Orientation) -> Dynam
 /// Asking for one dimension is the common case — "300 wide, keep the shape" —
 /// and it is only expressible if the other is derived rather than required.
 fn target(
-    image: &DynamicImage,
+    (w, h): (u32, u32),
     width: Option<u32>,
     height: Option<u32>,
 ) -> Result<(u32, u32), EngineError> {
-    let (w, h) = (image.width(), image.height());
     match (width, height) {
         (None, None) => Err(EngineError::Geometry(
             "a resize needs a width, a height, or both".into(),
@@ -224,7 +223,7 @@ fn bound_resample(
 /// white in the first pass. The other depths stay on `image`: `fast_image_resize` samples
 /// 16-bit images horizontally first, an intermediate [`bound_resample`] does
 /// not bound, and does not clamp floats to 0..=1 as `image` does.
-fn resample(image: &DynamicImage, width: u32, height: u32) -> DynamicImage {
+fn resample(image: &DynamicImage, width: u32, height: u32, area: [f64; 2]) -> DynamicImage {
     let eight_bit = matches!(
         image,
         DynamicImage::ImageLuma8(_)
@@ -233,7 +232,7 @@ fn resample(image: &DynamicImage, width: u32, height: u32) -> DynamicImage {
             | DynamicImage::ImageRgba8(_)
     );
     if eight_bit {
-        if let Some(resized) = resample_simd(image, width, height) {
+        if let Some(resized) = resample_simd(image, width, height, area, SimdFilter::Lanczos3) {
             return resized;
         }
     }
@@ -241,15 +240,139 @@ fn resample(image: &DynamicImage, width: u32, height: u32) -> DynamicImage {
 }
 
 /// `None` when the crate cannot take the image: the caller has another path.
-fn resample_simd(image: &DynamicImage, width: u32, height: u32) -> Option<DynamicImage> {
+fn resample_simd(
+    image: &DynamicImage,
+    width: u32,
+    height: u32,
+    [right, bottom]: [f64; 2],
+    filter: SimdFilter,
+) -> Option<DynamicImage> {
     let mut resized = DynamicImage::new(width, height, image.color());
     resized.set_color_space(image.color_space()).ok()?;
     // Alpha is one more channel, as it is for `image`.
     let options = ResizeOptions::new()
-        .resize_alg(ResizeAlg::Convolution(SimdFilter::Lanczos3))
+        .resize_alg(ResizeAlg::Convolution(filter))
+        .crop(0.0, 0.0, right, bottom)
         .use_alpha(false);
     Resizer::new().resize(image, &mut resized, &options).ok()?;
     Some(resized)
+}
+
+/// The size an operation scales to, worked out before any pixel is touched.
+pub(crate) struct Plan {
+    pub(crate) scaled: (u32, u32),
+    /// The centred box cut out of the scaled image, for `cover`.
+    cropped: Option<(u32, u32)>,
+    sampler: Sampler,
+}
+
+enum Sampler {
+    Lanczos,
+    Box,
+}
+
+/// The area of all of `image`.
+fn whole(image: &DynamicImage) -> [f64; 2] {
+    [f64::from(image.width()), f64::from(image.height())]
+}
+
+impl Plan {
+    /// `None` when the image is to be left as it is.
+    pub(crate) fn resize(
+        (w, h): (u32, u32),
+        width: Option<u32>,
+        height: Option<u32>,
+        fit: Fit,
+    ) -> Result<Option<Self>, EngineError> {
+        let (tw, th) = target((w, h), width, height)?;
+        let (scaled, cropped) = match fit {
+            Fit::Inside if w <= tw && h <= th => return Ok(None),
+            Fit::Fill => ((tw, th), None),
+            Fit::Contain | Fit::Inside => (fitted(w, h, tw, th, false), None),
+            // Scaled to cover the box first, then cropped: the scaled
+            // intermediate is the large one.
+            Fit::Cover => (fitted(w, h, tw, th, true), Some((tw, th))),
+        };
+        Ok(Some(Self {
+            scaled,
+            cropped,
+            sampler: Sampler::Lanczos,
+        }))
+    }
+
+    pub(crate) fn thumbnail(
+        (w, h): (u32, u32),
+        width: Option<u32>,
+        height: Option<u32>,
+        exact: bool,
+    ) -> Result<Self, EngineError> {
+        let (tw, th) = target((w, h), width, height)?;
+        Ok(Self {
+            scaled: if exact {
+                (tw, th)
+            } else {
+                fitted(w, h, tw, th, false)
+            },
+            cropped: None,
+            sampler: Sampler::Box,
+        })
+    }
+
+    /// The top-left `area` of `image`, which may end inside a pixel, scaled to
+    /// `width` x `height`: `scaled`, or its transpose when the orientation is
+    /// still to be applied.
+    pub(crate) fn scale(
+        &self,
+        image: &DynamicImage,
+        (width, height): (u32, u32),
+        area: [f64; 2],
+        limits: Limits,
+    ) -> Result<DynamicImage, EngineError> {
+        match self.sampler {
+            Sampler::Lanczos => {
+                let cropped = self
+                    .cropped
+                    .map_or(0, |(w, h)| bytes_for(w, h, pixel_bytes(image)));
+                bound_resample(image, width, height, cropped, limits)?;
+                Ok(resample(image, width, height, area))
+            }
+            // `thumbnail_exact` gives each source pixel to one output pixel:
+            // with only a few of them a side, as after a reduced decode, that
+            // shifts the image. This averages exact areas.
+            Sampler::Box if area != whole(image) => {
+                bound_resample(image, width, height, 0, limits)?;
+                Ok(resample_simd(image, width, height, area, SimdFilter::Box)
+                    .unwrap_or_else(|| image.thumbnail_exact(width, height)))
+            }
+            // A box sampler writes straight into the output, so the output is
+            // the only buffer to bound.
+            Sampler::Box => {
+                bound(width, height, limits.max_pixels)?;
+                charge(
+                    bytes_of(image),
+                    bytes_for(width, height, pixel_bytes(image)),
+                    limits.max_memory,
+                )?;
+                Ok(image.thumbnail_exact(width, height))
+            }
+        }
+    }
+
+    pub(crate) fn crop(&self, image: DynamicImage) -> DynamicImage {
+        let Some((width, height)) = self.cropped else {
+            return image;
+        };
+        image.crop_imm(
+            image.width().saturating_sub(width) / 2,
+            image.height().saturating_sub(height) / 2,
+            width,
+            height,
+        )
+    }
+
+    fn apply(&self, image: &DynamicImage, limits: Limits) -> Result<DynamicImage, EngineError> {
+        Ok(self.crop(self.scale(image, self.scaled, whole(image), limits)?))
+    }
 }
 
 pub fn resize(
@@ -259,41 +382,10 @@ pub fn resize(
     fit: Fit,
     limits: Limits,
 ) -> Result<DynamicImage, EngineError> {
-    let (tw, th) = target(&image, width, height)?;
-    let (w, h) = (image.width(), image.height());
-    Ok(match fit {
-        Fit::Fill => {
-            bound_resample(&image, tw, th, 0, limits)?;
-            resample(&image, tw, th)
-        }
-        Fit::Contain => {
-            let (cw, ch) = fitted(w, h, tw, th, false);
-            bound_resample(&image, cw, ch, 0, limits)?;
-            resample(&image, cw, ch)
-        }
-        Fit::Cover => {
-            // Scaled to cover the box first, then cropped: the scaled
-            // intermediate is the large one.
-            let (cw, ch) = fitted(w, h, tw, th, true);
-            let cropped = bytes_for(tw, th, pixel_bytes(&image));
-            bound_resample(&image, cw, ch, cropped, limits)?;
-            resample(&image, cw, ch).crop_imm(
-                cw.saturating_sub(tw) / 2,
-                ch.saturating_sub(th) / 2,
-                tw,
-                th,
-            )
-        }
-        Fit::Inside => {
-            if w <= tw && h <= th {
-                image
-            } else {
-                let (cw, ch) = fitted(w, h, tw, th, false);
-                bound_resample(&image, cw, ch, 0, limits)?;
-                resample(&image, cw, ch)
-            }
-        }
-    })
+    match Plan::resize((image.width(), image.height()), width, height, fit)? {
+        Some(plan) => plan.apply(&image, limits),
+        None => Ok(image),
+    }
 }
 
 pub fn crop(
@@ -504,25 +596,7 @@ pub fn thumbnail(
     exact: bool,
     limits: Limits,
 ) -> Result<DynamicImage, EngineError> {
-    let (tw, th) = target(&image, width, height)?;
-    // A box sampler writes straight into the output, so the output is the
-    // only buffer to bound.
-    let (ow, oh) = if exact {
-        (tw, th)
-    } else {
-        fitted(image.width(), image.height(), tw, th, false)
-    };
-    bound(ow, oh, limits.max_pixels)?;
-    charge(
-        bytes_of(&image),
-        bytes_for(ow, oh, pixel_bytes(&image)),
-        limits.max_memory,
-    )?;
-    Ok(if exact {
-        image.thumbnail_exact(tw, th)
-    } else {
-        image.thumbnail(tw, th)
-    })
+    Plan::thumbnail((image.width(), image.height()), width, height, exact)?.apply(&image, limits)
 }
 
 /// A 3x3 convolution — emboss, edge detection, custom sharpening.
@@ -581,7 +655,8 @@ mod tests {
                 (301, 203),
             ] {
                 let scalar = image.resize_exact(w, h, FILTER);
-                let simd = resample_simd(image, w, h).expect("an 8-bit image");
+                let simd = resample_simd(image, w, h, whole(image), SimdFilter::Lanczos3)
+                    .expect("an 8-bit image");
                 assert_eq!(simd.color(), scalar.color());
                 assert_eq!((simd.width(), simd.height()), (w, h));
                 for (a, b) in simd.as_bytes().iter().zip(scalar.as_bytes()) {
@@ -621,6 +696,9 @@ mod tests {
         image
             .set_color_space(image::metadata::Cicp::DISPLAY_P3)
             .expect("an RGB space");
-        assert_eq!(resample(&image, 20, 15).color_space(), image.color_space());
+        assert_eq!(
+            resample(&image, 20, 15, whole(&image)).color_space(),
+            image.color_space()
+        );
     }
 }

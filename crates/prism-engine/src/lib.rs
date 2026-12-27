@@ -17,6 +17,7 @@ pub mod frames;
 pub mod guard;
 pub mod ops;
 pub mod qr;
+mod reduced;
 pub mod text;
 
 /// The format an output is encoded as, as `parse_format` names it.
@@ -26,6 +27,7 @@ use std::io::Cursor;
 
 pub use error::EngineError;
 pub use guard::Limits;
+use guard::Probe;
 pub use ops::Fit;
 pub use text::Colour;
 
@@ -183,7 +185,15 @@ pub(crate) fn decode(
     // with. `load_from_memory` would happily allocate the fifty thousand
     // square pixels a four-kilobyte file can declare, under `image`'s own
     // 512 MiB default rather than this engine's limits.
-    let (probe, decoder) = guard::opened(bytes, limits)?;
+    decode_opened(bytes, guard::opened(bytes, limits)?, limits, auto_orient)
+}
+
+fn decode_opened(
+    bytes: &[u8],
+    (probe, decoder): (Probe, Option<impl ImageDecoder>),
+    limits: Limits,
+    auto_orient: bool,
+) -> Result<DynamicImage, EngineError> {
     let image = match decoder {
         Some(mut decoder) => {
             decoder
@@ -313,7 +323,29 @@ pub fn process(
     limits: Limits,
     auto_orient: bool,
 ) -> Result<Vec<u8>, EngineError> {
-    let mut image = narrowed(decode(input, limits, auto_orient)?, output, limits)?;
+    let opened = guard::opened(input, limits)?;
+    let reduced = match (&opened, operations.first()) {
+        ((probe, Some(decoder)), Some(first)) if probe.format == ImageFormat::Jpeg => {
+            let size = (probe.width, probe.height);
+            reduced::decode(
+                input,
+                size,
+                decoder.color_type(),
+                first,
+                limits,
+                auto_orient,
+            )
+        }
+        _ => None,
+    };
+    let (mut image, operations) = match reduced {
+        // The first operation is done.
+        Some(image) => (image, &operations[1..]),
+        None => {
+            let image = decode_opened(input, opened, limits, auto_orient)?;
+            (narrowed(image, output, limits)?, operations)
+        }
+    };
     let budget = limits.max_memory;
 
     for operation in operations {

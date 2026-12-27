@@ -57,6 +57,12 @@ webp = "0.3"
 turbojpeg = { version = "1.6", default-features = false }
 turbojpeg-sys = { version = "1.2", default-features = false, features = ["cmake"] }
 
+# Reading a JPEG at 1/2 or 1/4 of its size before a resize, which
+# `image`'s decoder cannot do (see `reduced.rs`). Memory-safe like it, and
+# `rayon`, already under the AVIF encoder, only to hold it to one thread.
+jpeg-decoder = "0.3.2"
+rayon = "1"
+
 kamadak-exif = "0.6"
 # Rasterising a caller-supplied font for the text watermark. Glyph outlines
 # only — no shaping engine, see `text.rs`.

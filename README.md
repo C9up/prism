@@ -255,6 +255,11 @@ smaller at quality 82, because its Huffman tables are computed for each image
 (sharp's default too). Colour is kept at full resolution (4:4:4), so coloured
 edges stay sharp. Only the writing goes through this C code: a JPEG that is uploaded is still read by a Rust decoder.
 
+When the first step is a `resize` or a `thumbnail` to a quarter of a JPEG's size
+or less, the JPEG is decoded at 1/2 or 1/4 of its size, always at least twice
+the target. A few pixels differ slightly from a full decode; the dimensions do
+not, and the limits still apply to the full size.
+
 This software is based in part on the work of the Independent JPEG Group.
 
 ### What installing this needs: nothing
