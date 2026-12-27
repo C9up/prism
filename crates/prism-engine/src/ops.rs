@@ -2,10 +2,10 @@
 //!
 //! The filter is Lanczos3 throughout. It is the slowest of the good ones and
 //! the only one that does not visibly soften a downscale, which is what a
-//! thumbnail is. If a measurement ever says the resize kernel is the
-//! bottleneck, `fast_image_resize` is the SIMD path — but measure first
-//! rather than reach for it.
+//! thumbnail is. It took half the time of a photo's thumbnail when `image` ran
+//! it one pixel at a time; [`resample`] runs it in SIMD.
 
+use fast_image_resize::{FilterType as SimdFilter, ResizeAlg, ResizeOptions, Resizer};
 use image::imageops::{overlay, FilterType};
 use image::DynamicImage;
 
@@ -195,6 +195,9 @@ pub(crate) fn charge(held: u64, allocated: u64, max_memory: u64) -> Result<(), E
 /// bounded too: a very wide source asked to become very tall builds it far
 /// larger than either end, and it is 16 bytes a pixel whatever the source's
 /// depth — the largest of the three buffers alive at once.
+///
+/// The SIMD path of [`resample`] keeps that intermediate at the source's own
+/// depth, 4 bytes a pixel at most: this is then an upper bound.
 fn bound_resample(
     image: &DynamicImage,
     width: u32,
@@ -213,6 +216,42 @@ fn bound_resample(
     )
 }
 
+/// `image` resized to exactly `width` x `height`, with Lanczos3.
+///
+/// 8-bit images go through SIMD: same kernel, same order (vertical first), but
+/// fixed point, and 8 bits between the two passes where `image` holds floats.
+/// A sample may differ by 1, and by more where the kernel overshoots black or
+/// white in the first pass. The other depths stay on `image`: `fast_image_resize` samples
+/// 16-bit images horizontally first, an intermediate [`bound_resample`] does
+/// not bound, and does not clamp floats to 0..=1 as `image` does.
+fn resample(image: &DynamicImage, width: u32, height: u32) -> DynamicImage {
+    let eight_bit = matches!(
+        image,
+        DynamicImage::ImageLuma8(_)
+            | DynamicImage::ImageLumaA8(_)
+            | DynamicImage::ImageRgb8(_)
+            | DynamicImage::ImageRgba8(_)
+    );
+    if eight_bit {
+        if let Some(resized) = resample_simd(image, width, height) {
+            return resized;
+        }
+    }
+    image.resize_exact(width, height, FILTER)
+}
+
+/// `None` when the crate cannot take the image: the caller has another path.
+fn resample_simd(image: &DynamicImage, width: u32, height: u32) -> Option<DynamicImage> {
+    let mut resized = DynamicImage::new(width, height, image.color());
+    resized.set_color_space(image.color_space()).ok()?;
+    // Alpha is one more channel, as it is for `image`.
+    let options = ResizeOptions::new()
+        .resize_alg(ResizeAlg::Convolution(SimdFilter::Lanczos3))
+        .use_alpha(false);
+    Resizer::new().resize(image, &mut resized, &options).ok()?;
+    Some(resized)
+}
+
 pub fn resize(
     image: DynamicImage,
     width: Option<u32>,
@@ -225,12 +264,12 @@ pub fn resize(
     Ok(match fit {
         Fit::Fill => {
             bound_resample(&image, tw, th, 0, limits)?;
-            image.resize_exact(tw, th, FILTER)
+            resample(&image, tw, th)
         }
         Fit::Contain => {
             let (cw, ch) = fitted(w, h, tw, th, false);
             bound_resample(&image, cw, ch, 0, limits)?;
-            image.resize(tw, th, FILTER)
+            resample(&image, cw, ch)
         }
         Fit::Cover => {
             // Scaled to cover the box first, then cropped: the scaled
@@ -238,7 +277,12 @@ pub fn resize(
             let (cw, ch) = fitted(w, h, tw, th, true);
             let cropped = bytes_for(tw, th, pixel_bytes(&image));
             bound_resample(&image, cw, ch, cropped, limits)?;
-            image.resize_to_fill(tw, th, FILTER)
+            resample(&image, cw, ch).crop_imm(
+                cw.saturating_sub(tw) / 2,
+                ch.saturating_sub(th) / 2,
+                tw,
+                th,
+            )
         }
         Fit::Inside => {
             if w <= tw && h <= th {
@@ -246,7 +290,7 @@ pub fn resize(
             } else {
                 let (cw, ch) = fitted(w, h, tw, th, false);
                 bound_resample(&image, cw, ch, 0, limits)?;
-                image.resize(tw, th, FILTER)
+                resample(&image, cw, ch)
             }
         }
     })
@@ -493,4 +537,90 @@ pub fn filter3x3(image: DynamicImage, kernel: &[f32]) -> Result<DynamicImage, En
         finite("kernel value", *value)?;
     }
     Ok(image.filter3x3(kernel))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A photo-like picture: gradients, a hard edge, some noise.
+    fn picture(width: u32, height: u32) -> image::RgbaImage {
+        image::RgbaImage::from_fn(width, height, |x, y| {
+            let noise = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) >> 13;
+            let edge = if (x / 23 + y / 17) % 2 == 0 { 90 } else { 0 };
+            image::Rgba([
+                (x * 200 / width + noise % 40) as u8,
+                (y * 160 / height + edge) as u8,
+                (edge + noise % 90) as u8,
+                (55 + (x + y) % 200) as u8,
+            ])
+        })
+    }
+
+    /// The largest difference between the two paths, and the share of samples
+    /// more than 1 apart, over every 8-bit layout and several shapes.
+    fn difference(rgba: image::RgbaImage) -> (u8, f64) {
+        let rgba = DynamicImage::ImageRgba8(rgba);
+        let images = [
+            DynamicImage::ImageLuma8(rgba.to_luma8()),
+            DynamicImage::ImageLumaA8(rgba.to_luma_alpha8()),
+            DynamicImage::ImageRgb8(rgba.to_rgb8()),
+            rgba,
+        ];
+        let (mut worst, mut apart, mut samples) = (0, 0_u32, 0_u32);
+        for image in &images {
+            // Down, up, one side only, to a line, and the same size.
+            for (w, h) in [
+                (75, 50),
+                (150, 101),
+                (640, 431),
+                (301, 90),
+                (44, 203),
+                (1, 203),
+                (301, 1),
+                (301, 203),
+            ] {
+                let scalar = image.resize_exact(w, h, FILTER);
+                let simd = resample_simd(image, w, h).expect("an 8-bit image");
+                assert_eq!(simd.color(), scalar.color());
+                assert_eq!((simd.width(), simd.height()), (w, h));
+                for (a, b) in simd.as_bytes().iter().zip(scalar.as_bytes()) {
+                    let apart_by = a.abs_diff(*b);
+                    worst = worst.max(apart_by);
+                    apart += u32::from(apart_by > 1);
+                    samples += 1;
+                }
+            }
+        }
+        (worst, f64::from(apart) / f64::from(samples))
+    }
+
+    #[test]
+    fn the_simd_resize_gives_the_samples_of_the_scalar_one() {
+        // Away from black and white, only the rounding differs.
+        let mut soft = picture(301, 203);
+        for sample in soft.iter_mut() {
+            *sample = 80 + *sample / 3;
+        }
+        assert_eq!(difference(soft), (1, 0.0));
+    }
+
+    #[test]
+    fn the_simd_resize_stays_close_where_the_kernel_overshoots() {
+        // Lanczos overshoots at a hard edge. The SIMD path holds what the
+        // first pass gives in 8 bits, so an overshoot past black or white is
+        // cut there, where the float path carries it into the second pass.
+        let (worst, share) = difference(picture(301, 203));
+        assert!(worst <= 24, "a sample is {worst} away");
+        assert!(share < 0.005, "{share} of the samples differ");
+    }
+
+    #[test]
+    fn a_resize_keeps_the_colour_space() {
+        let mut image = DynamicImage::ImageRgb8(DynamicImage::from(picture(40, 30)).to_rgb8());
+        image
+            .set_color_space(image::metadata::Cicp::DISPLAY_P3)
+            .expect("an RGB space");
+        assert_eq!(resample(&image, 20, 15).color_space(), image.color_space());
+    }
 }

@@ -59,6 +59,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "build:napi": "cargo build --locked --release -p prism-engine-napi && pnpm build:napi-types && node scripts/copy-napi.mjs",
+    "build:napi:asm": "cargo build --locked --release -p prism-engine-napi --features asm && pnpm build:napi-types && node scripts/copy-napi.mjs",
     "build:napi-types": "node scripts/build-napi-types.mjs",
     "platforms:sync": "node scripts/platform-packages.mjs",
     "platforms:check": "node scripts/platform-packages.mjs --check",

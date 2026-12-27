@@ -8,6 +8,10 @@ description = "NAPI bindings for prism-engine"
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# See `asm` in prism-engine.
+asm = ["prism-engine/asm"]
+
 [dependencies]
 napi = { version = "3", features = ["napi4"] }
 napi-derive = { version = "3", features = ["type-def"] }

@@ -365,7 +365,7 @@ jobs:
       - run: node .github/scripts/npm-audit.mjs --installed
 
       - name: Build NAPI binary
-        run: pnpm build:napi
+        run: pnpm build:napi:asm
 
       - name: The dav1d compiled in is the pinned commit
         shell: bash
@@ -450,7 +450,7 @@ jobs:
       # What this install put on the runner, devDependencies included,
       # carries no high, critical or unpatched advisory.
       - run: node .github/scripts/npm-audit.mjs --installed
-      - run: pnpm build:napi
+      - run: pnpm build:napi:asm
       - run: node scripts/dav1d-source.mjs verify target
       # With coverage: the thresholds in vitest.config.ts are only a gate if
       # something runs them.

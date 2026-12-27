@@ -5,6 +5,12 @@ edition = "2021"
 license = "MIT"
 description = "Image processing engine in Rust for Prism"
 
+[features]
+# The AV1 encoder's assembly: the same bytes, several times faster. Off by
+# default because on x86 it needs `nasm` to build; the released binaries are
+# built with it (`pnpm build:napi:asm`).
+asm = ["image/nasm"]
+
 [dependencies]
 # Decode and encode. Pinned to the version already resolved elsewhere in the
 # workspace so one `image` is built, not two.
@@ -34,6 +40,10 @@ image = { version = "0.25.10", default-features = false, features = [
   "avif",
   "avif-native",
 ] }
+# The Lanczos resize of 8-bit images, in SIMD (see `ops::resample`). Without
+# its `rayon` feature: `concurrency` says how many cores a `Prism` may use.
+fast_image_resize = { version = "6.2.0", features = ["image"] }
+
 # Reading EXIF orientation, so a phone photo is not served rotated, and
 # knowing which tags exist in order to drop them.
 # Lossy WebP. `image`'s own encoder is lossless-only, and lossless WebP is

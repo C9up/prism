@@ -193,8 +193,9 @@ export interface Limits {
 	 * 536870912 (512 MiB).
 	 *
 	 * A pixel count does not bound memory: a 16-bit RGBA pixel is 8 bytes
-	 * decoded, and a resize holds a 16-byte float intermediate of source
-	 * width x target height beside the source and the output. Each step adds
+	 * decoded, and a resize holds an intermediate of source width x target
+	 * height, counted at 16 bytes a pixel, beside the source and the output.
+	 * That is what 16-bit and float images use; 8-bit ones use less. Each step adds
 	 * what it holds to what it is about to allocate, and is refused with
 	 * `E_PRISM_MEMORY_LIMIT` before allocating when the sum is over this.
 	 * Every image under the default `maxPixels` decodes within the default.

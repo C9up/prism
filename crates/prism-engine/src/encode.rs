@@ -5,6 +5,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{DynamicImage, ImageFormat};
+use std::borrow::Cow;
 use std::io::Cursor;
 
 use crate::error::EngineError;
@@ -57,7 +58,7 @@ pub fn encode_with_effort(
             // underneath, so a fully transparent red pixel is written as
             // opaque red. The image has to be composited onto a background
             // first — see `flatten` in lib.rs.
-            let rgb = DynamicImage::ImageRgb8(image.to_rgb8());
+            let rgb = as_rgb8(image);
             let mut cursor = Cursor::new(&mut out);
             let encoder = JpegEncoder::new_with_quality(&mut cursor, quality.clamp(1, 100));
             rgb.write_with_encoder(encoder)
@@ -68,9 +69,9 @@ pub fn encode_with_effort(
             // pipeline asking for depth gets it here rather than being
             // silently narrowed.
             let source = if depth >= 16 {
-                DynamicImage::ImageRgba16(image.to_rgba16())
+                Cow::Owned(DynamicImage::ImageRgba16(image.to_rgba16()))
             } else {
-                image.clone()
+                Cow::Borrowed(image)
             };
             let mut cursor = Cursor::new(&mut out);
             source
@@ -78,14 +79,13 @@ pub fn encode_with_effort(
                 .map_err(|error| EngineError::Encode(error.to_string()))?;
         }
         ImageFormat::WebP => {
-            let rgba = image.to_rgba8();
+            let rgba = as_rgba8(image);
             if quality >= 100 {
                 // Lossless, through `image`'s own encoder. Asked for
                 // explicitly by a quality of 100 — the one value that cannot
                 // mean "compress a bit".
                 let mut cursor = Cursor::new(&mut out);
-                DynamicImage::ImageRgba8(rgba)
-                    .write_with_encoder(WebPEncoder::new_lossless(&mut cursor))
+                rgba.write_with_encoder(WebPEncoder::new_lossless(&mut cursor))
                     .map_err(|error| EngineError::Encode(error.to_string()))?;
             } else {
                 // Lossy, through libwebp. `image` has no lossy WebP encoder,
@@ -94,7 +94,8 @@ pub fn encode_with_effort(
                 // format at all. libwebp is vendored and built from source by
                 // `libwebp-sys`, so this costs a C compiler at build time and
                 // no system library.
-                let encoder = webp::Encoder::from_rgba(rgba.as_raw(), rgba.width(), rgba.height());
+                let encoder =
+                    webp::Encoder::from_rgba(rgba.as_bytes(), rgba.width(), rgba.height());
                 out = encoder.encode(f32::from(quality.clamp(1, 100))).to_vec();
             }
         }
@@ -104,7 +105,7 @@ pub fn encode_with_effort(
             // quality never reached the encoder.
             let speed = 10 - effort.min(MAX_EFFORT);
             let mut cursor = Cursor::new(&mut out);
-            DynamicImage::ImageRgba8(image.to_rgba8())
+            as_rgba8(image)
                 .write_with_encoder(AvifEncoder::new_with_speed_quality(
                     &mut cursor,
                     speed,
@@ -138,6 +139,22 @@ pub fn encode_with_effort(
     Ok(out)
 }
 
+/// `image` as 8-bit RGB, borrowed when it is that already.
+fn as_rgb8(image: &DynamicImage) -> Cow<'_, DynamicImage> {
+    match image {
+        DynamicImage::ImageRgb8(_) => Cow::Borrowed(image),
+        _ => Cow::Owned(DynamicImage::ImageRgb8(image.to_rgb8())),
+    }
+}
+
+/// `image` as 8-bit RGBA, borrowed when it is that already.
+fn as_rgba8(image: &DynamicImage) -> Cow<'_, DynamicImage> {
+    match image {
+        DynamicImage::ImageRgba8(_) => Cow::Borrowed(image),
+        _ => Cow::Owned(DynamicImage::ImageRgba8(image.to_rgba8())),
+    }
+}
+
 /// What encoding `image` as `format` adds to it in memory, in bytes.
 ///
 /// The converted copy each path builds (RGB for JPEG, 8-bit RGBA for WebP and
@@ -150,7 +167,7 @@ pub fn working_bytes(image: &DynamicImage, format: ImageFormat, depth: u8) -> u6
     let (converted, factor) = match format {
         ImageFormat::Jpeg => (3, 2),
         ImageFormat::Png if depth >= 16 => (8, 2),
-        // The image is cloned as it is.
+        // The image is read as it is.
         ImageFormat::Png => (u64::from(image.color().bytes_per_pixel()), 2),
         ImageFormat::WebP | ImageFormat::Avif => (4, 3),
         ImageFormat::Farbfeld => (8, 2),

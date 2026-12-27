@@ -197,7 +197,8 @@ before anything is allocated:
   past that; an AVIF item located in more bytes than the file is refused before
   it is assembled.
 - **A memory ceiling.** `limits.maxMemory` (512 MiB) bounds what one pipeline
-  holds: the decoded image, a resize's 16-byte-per-pixel float intermediate,
+  holds: the decoded image, a resize's intermediate (counted at 16 bytes a pixel,
+  which 16-bit and float images use and 8-bit ones stay well under),
   the output. A step over it is refused with `E_PRISM_MEMORY_LIMIT` before it
   allocates, and `concurrency` (2) pipelines run at once per `Prism`.
 - **A panic net on every boundary.** A panic crossing NAPI takes the Node
@@ -273,6 +274,12 @@ a call that checks the process could be *started*, not that it succeeded. With
 `nasm` missing, meson fails, nothing is reported, and the link quietly falls
 back to whatever else is on the system. Check that all three tools resolve
 before blaming the crate.
+
+**`pnpm build:napi:asm`** builds with the AV1 encoder's assembly, which needs
+`nasm` on x86. The image comes out byte for byte the same, 3.6 times sooner
+(256 ms instead of 920 for a 1600 px photograph resized to 800). The published
+binaries are built this way; plain `pnpm build:napi` leaves it out, so that a
+local build needs nothing more.
 
 ### The size of the binary
 
