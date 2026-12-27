@@ -265,6 +265,13 @@ fn narrowed(
 /// because black is the answer people get by accident when a library drops
 /// the channel instead of blending it.
 fn flatten(image: DynamicImage, background: Colour) -> DynamicImage {
+    // Nothing to blend: every pixel would come back as it is.
+    if !image.color().has_alpha() {
+        return match image {
+            DynamicImage::ImageRgb8(_) => image,
+            other => DynamicImage::ImageRgb8(other.to_rgb8()),
+        };
+    }
     let rgba = image.to_rgba8();
     let mut out = image::RgbImage::new(rgba.width(), rgba.height());
     for (x, y, pixel) in rgba.enumerate_pixels() {
