@@ -131,11 +131,7 @@ export interface SharpenOptions {
  * **Adobe RGB is not here and cannot be.** CICP has no code point for it.
  */
 export type ColorSpace =
-	| "srgb"
-	| "linear-srgb"
-	| "display-p3"
-	| "dci-p3"
-	| "rec709";
+	"srgb" | "linear-srgb" | "display-p3" | "dci-p3" | "rec709";
 
 export interface ConvertColorSpaceOptions {
 	to: ColorSpace;

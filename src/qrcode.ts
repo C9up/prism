@@ -53,36 +53,19 @@ import { qrImageNative, qrSvgNative } from "./native.js";
 
 /** Error correction: about 7 %, 15 %, 25 % or 30 % of the symbol can be lost. */
 export type QRCodeErrorCorrectionLevel =
-	| "L"
-	| "M"
-	| "Q"
-	| "H"
-	| "low"
-	| "medium"
-	| "quartile"
-	| "high";
+	"L" | "M" | "Q" | "H" | "low" | "medium" | "quartile" | "high";
 
 /** How a module is drawn; the rounded shapes follow their neighbours. */
 export type QRCodeDotType =
-	| "square"
-	| "dots"
-	| "rounded"
-	| "extra-rounded"
-	| "classy"
-	| "classy-rounded";
+	"square" | "dots" | "rounded" | "extra-rounded" | "classy" | "classy-rounded";
 
 /** A finder's 7 × 7 frame: its own shapes, or its modules drawn as dots are. */
 export type QRCodeCornerSquareType =
-	| "dot"
-	| "square"
-	| "extra-rounded"
-	| QRCodeDotType;
+	"dot" | "square" | "extra-rounded" | QRCodeDotType;
 
 /** A finder's 3 × 3 centre. Nine separate `dots` do not scan, so not those. */
 export type QRCodeCornerDotType =
-	| "dot"
-	| "square"
-	| Exclude<QRCodeDotType, "dots">;
+	"dot" | "square" | Exclude<QRCodeDotType, "dots">;
 
 export interface QRCodeGradient {
 	/** Default `linear`. */
